@@ -725,7 +725,7 @@ select option { background: var(--s2); }
       <div style="font-size:1.4rem;margin-bottom:6px">📧</div>
       <div style="font-size:0.85rem;font-weight:700;margin-bottom:4px">Email our support team</div>
       <div style="font-size:0.75rem;color:var(--muted);margin-bottom:12px">We aim to reply within 24 hours</div>
-      <button class="btn" onclick="openSupportEmail()">✉️ Email <a href="/cdn-cgi/l/email-protection" class="__cf_email__" data-cfemail="6e180f00000f181e1c012e09030f0702400d0103">[email&#160;protected]</a></button>
+      <button class="btn" onclick="openSupportEmail()">✉️ Email Support</button>
     </div>
 
     <!-- Report a bug -->
@@ -763,7 +763,7 @@ select option { background: var(--s2); }
   </div>
 </div>
 
-<script data-cfasync="false" src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script><script>
+<script>
 // ── STORAGE ───────────────────────────────────────────────────────────────────
 const S = {
   get: function(k) { try { return JSON.parse(localStorage.getItem(k)); } catch(e) { return null; } },
@@ -4670,6 +4670,7 @@ function checkProximityAlerts(lat, lng) {
 
   // Skip redraw if same report and dist hasn't changed much
   if (banner._curId === best.id && Math.abs((banner._curDist||0) - best.dist) < 20) return;
+  var isNew = banner._curId !== best.id;
   banner._curId   = best.id;
   banner._curDist = best.dist;
 
@@ -4699,7 +4700,7 @@ function checkProximityAlerts(lat, lng) {
     '<div class="ban-dist">' + distStr + '<span>ahead</span></div>';
 
   // Speak alert based on type and distance
-  if (banner._curId !== best.id) {
+  if (isNew) {
     speakAlert(best.type, rt ? rt.label : 'Hazard', best.dist);
   }
   if (_alertTimer) clearTimeout(_alertTimer);
@@ -5213,6 +5214,93 @@ if ('serviceWorker' in navigator) {
     console.log('SW registration failed (normal on file://):', e.message);
   });
 }
+</script>
+<script>
+// ── CAR + CARAVAN ADD-ON ──
+(function () {
+  // Preset: change to the real outfit size. Length = car + hitch + caravan.
+  PRESETS.caravan = { name:'Car + Caravan', icon:'🚙', cat:'Specialist', heightM:2.60, widthM:2.30,
+    lengthM:11.50, weight:3.2, type:'caravan', desc:'Check every figure against your own outfit' };
+  document.getElementById('vType').add(new Option('Car + Caravan', 'caravan'));
+
+  // UK towing limits (mph)
+  var uk = { motorway:60, dual:60, single:50, builtup:30 };
+  Object.keys(uk).forEach(function (road) {
+    _LIMITS[road].caravan = uk[road];
+    Object.keys(_COUNTRY_LIMITS).forEach(function (c) {
+      // Abroad: falls back to HGV limits, check local rules
+      _COUNTRY_LIMITS[c][road].caravan = c === 'GB' ? uk[road] : _COUNTRY_LIMITS[c][road].hgv;
+    });
+  });
+
+  // TomTom requests: car mode, capped speed, no lorry axle weight
+  var realFetch = window.fetch.bind(window);
+  window.fetch = function (url, opts) {
+    if (state.vehicle && state.vehicle.type === 'caravan' &&
+        typeof url === 'string' && url.indexOf('/calculateRoute/') > -1) {
+      url = url.replace('travelMode=truck', 'travelMode=car')
+               .replace(/&vehicleAxleWeight=\d+/, '') + '&vehicleMaxSpeed=97';
+    }
+    return realFetch(url, opts);
+  };
+
+  // Zone charges: show the car rate, not the HGV one
+  ['tabAlerts', 'tabCAZContent'].forEach(function (name) {
+    var original = window[name];
+    window[name] = function () {
+      var v = state.vehicle, towing = v && v.type === 'caravan';
+      if (towing) v.type = 'motorhome';
+      try { return original.apply(this, arguments); }
+      finally { if (towing) v.type = 'caravan'; }
+    };
+  });
+})();
+</script>
+<script>
+// ── CAMERA POP-UPS ──
+(function () {
+  var box = document.createElement('div');
+  box.style.cssText = 'display:none;position:fixed;top:90px;left:10px;right:10px;z-index:3500;' +
+    'background:#c62828;color:#fff;border:2px solid #fff;border-radius:14px;padding:14px;' +
+    'font-size:1.2rem;font-weight:800;text-align:center';
+  document.body.appendChild(box);
+
+  var last = null, heading = null, spoken = new WeakSet();
+  var original = window.checkProximityAlerts;
+
+  window.checkProximityAlerts = function (lat, lng) {
+    original(lat, lng);
+    var here = L.latLng(lat, lng);
+    // Work out direction from movement, ignoring GPS jitter
+    if (!last) last = [lat, lng];
+    else if (here.distanceTo(last) > 10) {
+      heading = getBearing(last, [lat, lng]);
+      last = [lat, lng];
+    }
+    var best = null, bestDist = 500; // warn within 500 m
+    (state.cameras || []).forEach(function (cam) {
+      var d = here.distanceTo([cam.lat, cam.lng]);
+      if (d >= bestDist) return;
+      if (heading !== null) {
+        var diff = Math.abs((getBearing([lat, lng], [cam.lat, cam.lng]) - heading + 540) % 360 - 180);
+        if (diff > 60) return; // behind or off to the side
+      }
+      best = cam; bestDist = d;
+    });
+    if (!best) { box.style.display = 'none'; return; }
+    var name = best.type === 'average' ? 'Average speed camera'
+             : best.type === 'mobile' ? 'Mobile camera site' : 'Speed camera';
+    box.textContent = '📷 ' + name + ' · ' + fmDist(bestDist);
+    box.style.display = 'block';
+    if (!spoken.has(best)) { spoken.add(best); speak(name + ' ahead', true); }
+  };
+
+  var stop = window.stopNavigation;
+  window.stopNavigation = function () {
+    box.style.display = 'none'; last = heading = null;
+    stop.apply(this, arguments);
+  };
+})();
 </script>
 </body>
 </html>
